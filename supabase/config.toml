@@ -1,0 +1,4 @@
+project_id = "letpckyflnnxmpvthpsc"
+
+[functions.analyze-material]
+verify_jwt = false
