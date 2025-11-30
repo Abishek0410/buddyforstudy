@@ -13,6 +13,8 @@ import Dashboard from "./pages/Dashboard";
 import Upload from "./pages/Upload";
 import Materials from "./pages/Materials";
 import Progress from "./pages/Progress";
+import Quiz from "./pages/Quiz";
+import Results from "./pages/Results";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -70,6 +72,22 @@ const App = () => (
               <ProtectedRoute>
                 <DashboardLayout>
                   <Progress />
+                </DashboardLayout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/quiz" element={
+              <ProtectedRoute>
+                <DashboardLayout>
+                  <Quiz />
+                </DashboardLayout>
+              </ProtectedRoute>
+            } />
+
+            <Route path="/results" element={
+              <ProtectedRoute>
+                <DashboardLayout>
+                  <Results />
                 </DashboardLayout>
               </ProtectedRoute>
             } />
