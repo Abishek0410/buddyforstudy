@@ -3,7 +3,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { FileText, Loader2, Trash2, Eye } from 'lucide-react';
+import { FileText, Loader2, Trash2, Brain } from 'lucide-react';
 import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
 
@@ -14,6 +14,7 @@ interface Material {
   file_path: string;
   file_type: string;
   upload_date: string;
+  analyses?: Array<{ id: string }>;
 }
 
 export default function Materials() {
@@ -28,7 +29,7 @@ export default function Materials() {
       try {
         const { data, error } = await supabase
           .from('study_materials')
-          .select('*')
+          .select('*, analyses(id)')
           .eq('user_id', user.id)
           .order('upload_date', { ascending: false });
 
@@ -107,11 +108,14 @@ export default function Materials() {
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {materials.map((material) => (
-            <Card key={material.id} className="glass hover-lift p-6 border-primary/20">
-              <div className="flex items-start justify-between mb-4">
-                <FileText className="h-8 w-8 text-primary" />
-                <div className="flex gap-2">
+          {materials.map((material) => {
+            const hasAnalysis = material.analyses && material.analyses.length > 0;
+            const analysisId = hasAnalysis ? material.analyses[0].id : null;
+            
+            return (
+              <Card key={material.id} className="glass hover-lift p-6 border-primary/20">
+                <div className="flex items-start justify-between mb-4">
+                  <FileText className="h-8 w-8 text-primary" />
                   <Button
                     size="sm"
                     variant="ghost"
@@ -121,14 +125,27 @@ export default function Materials() {
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
-              </div>
-              <h3 className="font-semibold mb-2 line-clamp-2">{material.title}</h3>
-              <p className="text-sm text-muted-foreground mb-1">{material.file_name}</p>
-              <p className="text-xs text-muted-foreground">
-                Uploaded {new Date(material.upload_date).toLocaleDateString()}
-              </p>
-            </Card>
-          ))}
+                <h3 className="font-semibold mb-2 line-clamp-2">{material.title}</h3>
+                <p className="text-sm text-muted-foreground mb-1">{material.file_name}</p>
+                <p className="text-xs text-muted-foreground mb-4">
+                  Uploaded {new Date(material.upload_date).toLocaleDateString()}
+                </p>
+                
+                {hasAnalysis ? (
+                  <Link to={`/quiz?analysis=${analysisId}`}>
+                    <Button className="w-full bg-gradient-to-r from-secondary to-secondary-glow" size="sm">
+                      <Brain className="h-4 w-4 mr-2" />
+                      Take Quiz
+                    </Button>
+                  </Link>
+                ) : (
+                  <Button disabled className="w-full" size="sm" variant="outline">
+                    Analysis in progress...
+                  </Button>
+                )}
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>
