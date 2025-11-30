@@ -14,7 +14,10 @@ interface Material {
   file_path: string;
   file_type: string;
   upload_date: string;
-  analyses?: Array<{ id: string }>;
+  analyses?: Array<{ 
+    id: string;
+    questions: Array<{ id: string }>;
+  }>;
 }
 
 export default function Materials() {
@@ -29,7 +32,7 @@ export default function Materials() {
       try {
         const { data, error } = await supabase
           .from('study_materials')
-          .select('*, analyses(id)')
+          .select('*, analyses(id, questions(id))')
           .eq('user_id', user.id)
           .order('upload_date', { ascending: false });
 
@@ -111,6 +114,7 @@ export default function Materials() {
           {materials.map((material) => {
             const hasAnalysis = material.analyses && material.analyses.length > 0;
             const analysisId = hasAnalysis ? material.analyses[0].id : null;
+            const hasQuestions = hasAnalysis && material.analyses[0].questions && material.analyses[0].questions.length > 0;
             
             return (
               <Card key={material.id} className="glass hover-lift p-6 border-primary/20">
@@ -131,13 +135,17 @@ export default function Materials() {
                   Uploaded {new Date(material.upload_date).toLocaleDateString()}
                 </p>
                 
-                {hasAnalysis ? (
+                {hasQuestions ? (
                   <Link to={`/quiz?analysis=${analysisId}`}>
                     <Button className="w-full bg-gradient-to-r from-secondary to-secondary-glow" size="sm">
                       <Brain className="h-4 w-4 mr-2" />
                       Take Quiz
                     </Button>
                   </Link>
+                ) : hasAnalysis ? (
+                  <Button disabled className="w-full" size="sm" variant="outline">
+                    Generating questions...
+                  </Button>
                 ) : (
                   <Button disabled className="w-full" size="sm" variant="outline">
                     Analysis in progress...

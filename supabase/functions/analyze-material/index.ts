@@ -36,7 +36,7 @@ serve(async (req) => {
     if (downloadError) throw downloadError;
 
     const fileText = await fileData.text();
-    const extractedText = fileText.slice(0, 5000); // Limit to 5000 chars
+    const extractedText = fileText.slice(0, 8000); // Limit to 8000 chars
 
     // Update material with extracted text
     await supabaseClient
@@ -44,7 +44,7 @@ serve(async (req) => {
       .update({ extracted_text: extractedText })
       .eq('id', materialId);
 
-    // Call Lovable AI for analysis
+    // Call Lovable AI for analysis with structured output
     const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
     
     const analysisResponse = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
@@ -58,18 +58,65 @@ serve(async (req) => {
         messages: [
           { 
             role: 'system', 
-            content: 'You are a study assistant. Generate a concise summary and 5 multiple-choice questions based on the study material provided.'
+            content: 'You are an educational assessment expert. Analyze study materials and create comprehensive quizzes.'
           },
           { 
             role: 'user', 
-            content: `Analyze this study material and provide:\n1. A brief summary (2-3 sentences)\n2. Five multiple-choice questions with 4 options each (mark correct answer)\n\nMaterial:\n${extractedText}`
+            content: `Analyze this study material and create a quiz.\n\nMaterial:\n${extractedText}`
           }
         ],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'create_quiz',
+              description: 'Generate a quiz with summary and questions from study material',
+              parameters: {
+                type: 'object',
+                properties: {
+                  summary: {
+                    type: 'string',
+                    description: 'A concise 2-3 sentence summary of the study material'
+                  },
+                  questions: {
+                    type: 'array',
+                    description: 'Array of 10 multiple-choice questions',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        question_text: { type: 'string' },
+                        option_a: { type: 'string' },
+                        option_b: { type: 'string' },
+                        option_c: { type: 'string' },
+                        option_d: { type: 'string' },
+                        correct_answer: { 
+                          type: 'string',
+                          enum: ['A', 'B', 'C', 'D']
+                        }
+                      },
+                      required: ['question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'correct_answer']
+                    },
+                    minItems: 10,
+                    maxItems: 10
+                  }
+                },
+                required: ['summary', 'questions']
+              }
+            }
+          }
+        ],
+        tool_choice: { type: 'function', function: { name: 'create_quiz' } }
       }),
     });
 
     const analysisData = await analysisResponse.json();
-    const aiResponse = analysisData.choices[0].message.content;
+    console.log('AI Response:', JSON.stringify(analysisData));
+    
+    if (!analysisData.choices?.[0]?.message?.tool_calls?.[0]) {
+      throw new Error('AI did not return structured quiz data');
+    }
+
+    const quizData = JSON.parse(analysisData.choices[0].message.tool_calls[0].function.arguments);
 
     // Create analysis record
     const { data: analysis, error: analysisInsertError } = await supabaseClient
@@ -77,7 +124,7 @@ serve(async (req) => {
       .insert({
         user_id: material.user_id,
         material_id: materialId,
-        summary: aiResponse.slice(0, 500),
+        summary: quizData.summary,
         knowledge_level: 'Beginner',
         score: 0,
       })
@@ -85,6 +132,88 @@ serve(async (req) => {
       .single();
 
     if (analysisInsertError) throw analysisInsertError;
+
+    // Insert questions
+    const questionsToInsert = quizData.questions.map((q: any, index: number) => ({
+      analysis_id: analysis.id,
+      question_text: q.question_text,
+      option_a: q.option_a,
+      option_b: q.option_b,
+      option_c: q.option_c,
+      option_d: q.option_d,
+      correct_answer: q.correct_answer,
+      question_order: index + 1
+    }));
+
+    const { error: questionsError } = await supabaseClient
+      .from('questions')
+      .insert(questionsToInsert);
+
+    if (questionsError) throw questionsError;
+
+    // Generate study tips
+    const tipsResponse = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${LOVABLE_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'google/gemini-2.5-flash',
+        messages: [
+          { 
+            role: 'system', 
+            content: 'You are a study coach providing personalized learning tips.'
+          },
+          { 
+            role: 'user', 
+            content: `Based on this study material summary, provide 3 personalized study tips:\n\n${quizData.summary}`
+          }
+        ],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'generate_tips',
+              description: 'Generate study tips',
+              parameters: {
+                type: 'object',
+                properties: {
+                  tips: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        category: { type: 'string' },
+                        tip_text: { type: 'string' }
+                      },
+                      required: ['category', 'tip_text']
+                    },
+                    minItems: 3,
+                    maxItems: 3
+                  }
+                },
+                required: ['tips']
+              }
+            }
+          }
+        ],
+        tool_choice: { type: 'function', function: { name: 'generate_tips' } }
+      }),
+    });
+
+    const tipsData = await tipsResponse.json();
+    if (tipsData.choices?.[0]?.message?.tool_calls?.[0]) {
+      const tips = JSON.parse(tipsData.choices[0].message.tool_calls[0].function.arguments);
+      const tipsToInsert = tips.tips.map((tip: any) => ({
+        user_id: material.user_id,
+        analysis_id: analysis.id,
+        category: tip.category,
+        tip_text: tip.tip_text
+      }));
+
+      await supabaseClient.from('study_tips').insert(tipsToInsert);
+    }
 
     return new Response(JSON.stringify({ success: true }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
