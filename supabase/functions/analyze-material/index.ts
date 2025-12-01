@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+import pdfParse from 'https://esm.sh/pdf-parse@1.1.1';
+import mammoth from 'https://esm.sh/mammoth@1.6.0';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -14,13 +16,48 @@ serve(async (req) => {
   try {
     const { materialId } = await req.json();
     
+    // Validate materialId format
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!materialId || !uuidRegex.test(materialId)) {
+      return new Response(JSON.stringify({ error: 'Invalid material ID' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    // Get authenticated user
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader) {
+      return new Response(JSON.stringify({ error: 'Authorization required' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
     const supabaseClient = createClient(
+      Deno.env.get('SUPABASE_URL') ?? '',
+      Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+    );
+
+    const { data: { user }, error: authError } = await supabaseClient.auth.getUser(
+      authHeader.replace('Bearer ', '')
+    );
+
+    if (authError || !user) {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    // Use service role for operations
+    const supabaseAdmin = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     );
 
-    // Fetch material
-    const { data: material, error: materialError } = await supabaseClient
+    // Fetch material and verify ownership
+    const { data: material, error: materialError } = await supabaseAdmin
       .from('study_materials')
       .select('*')
       .eq('id', materialId)
@@ -28,18 +65,49 @@ serve(async (req) => {
 
     if (materialError) throw materialError;
 
+    // Verify user owns this material
+    if (material.user_id !== user.id) {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
     // Download file from storage
-    const { data: fileData, error: downloadError } = await supabaseClient.storage
+    const { data: fileData, error: downloadError } = await supabaseAdmin.storage
       .from('study-materials')
       .download(material.file_path);
 
     if (downloadError) throw downloadError;
 
-    const fileText = await fileData.text();
-    const extractedText = fileText.slice(0, 8000); // Limit to 8000 chars
+    // Extract text based on file type
+    let extractedText = '';
+    const fileType = material.file_type.toLowerCase();
+
+    if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
+      // Parse PDF
+      const arrayBuffer = await fileData.arrayBuffer();
+      const pdfData = await pdfParse(new Uint8Array(arrayBuffer));
+      extractedText = pdfData.text.slice(0, 8000);
+    } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
+      // Parse DOCX
+      const arrayBuffer = await fileData.arrayBuffer();
+      const result = await mammoth.extractRawText({ arrayBuffer });
+      extractedText = result.value.slice(0, 8000);
+    } else {
+      // Plain text (TXT files)
+      extractedText = (await fileData.text()).slice(0, 8000);
+    }
+
+    if (!extractedText || extractedText.trim().length < 50) {
+      return new Response(JSON.stringify({ error: 'Could not extract sufficient text from the document' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
 
     // Update material with extracted text
-    await supabaseClient
+    await supabaseAdmin
       .from('study_materials')
       .update({ extracted_text: extractedText })
       .eq('id', materialId);
@@ -119,7 +187,7 @@ serve(async (req) => {
     const quizData = JSON.parse(analysisData.choices[0].message.tool_calls[0].function.arguments);
 
     // Create analysis record
-    const { data: analysis, error: analysisInsertError } = await supabaseClient
+    const { data: analysis, error: analysisInsertError } = await supabaseAdmin
       .from('analyses')
       .insert({
         user_id: material.user_id,
@@ -145,7 +213,7 @@ serve(async (req) => {
       question_order: index + 1
     }));
 
-    const { error: questionsError } = await supabaseClient
+    const { error: questionsError } = await supabaseAdmin
       .from('questions')
       .insert(questionsToInsert);
 
@@ -212,7 +280,7 @@ serve(async (req) => {
         tip_text: tip.tip_text
       }));
 
-      await supabaseClient.from('study_tips').insert(tipsToInsert);
+      await supabaseAdmin.from('study_tips').insert(tipsToInsert);
     }
 
     return new Response(JSON.stringify({ success: true }), {

@@ -74,8 +74,12 @@ export default function Upload() {
       setIsAnalyzing(true);
 
       // Call edge function to process and analyze
+      const { data: session } = await supabase.auth.getSession();
       const { error: analysisError } = await supabase.functions.invoke('analyze-material', {
-        body: { materialId: material.id }
+        body: { materialId: material.id },
+        headers: {
+          Authorization: `Bearer ${session.session?.access_token}`
+        }
       });
 
       if (analysisError) throw analysisError;
