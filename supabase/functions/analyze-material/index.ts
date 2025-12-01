@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
-import pdfParse from 'https://esm.sh/pdf-parse@1.1.1';
+import * as pdfjsLib from 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.mjs';
 import mammoth from 'https://esm.sh/mammoth@1.6.0';
 
 const corsHeaders = {
@@ -85,10 +85,32 @@ serve(async (req) => {
     const fileType = material.file_type.toLowerCase();
 
     if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-      // Parse PDF
-      const arrayBuffer = await fileData.arrayBuffer();
-      const pdfData = await pdfParse(new Uint8Array(arrayBuffer));
-      extractedText = pdfData.text.slice(0, 8000);
+      // Parse PDF using pdfjs-dist
+      try {
+        const arrayBuffer = await fileData.arrayBuffer();
+        const typedArray = new Uint8Array(arrayBuffer);
+        
+        const pdf = await pdfjsLib.getDocument({ data: typedArray }).promise;
+        const numPages = pdf.numPages;
+        let text = '';
+        
+        // Extract text from all pages (limit to first 20 pages for performance)
+        const maxPages = Math.min(numPages, 20);
+        for (let i = 1; i <= maxPages; i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          const pageText = content.items.map((item: any) => item.str).join(' ');
+          text += pageText + '\n';
+          
+          // Stop if we have enough text
+          if (text.length >= 8000) break;
+        }
+        
+        extractedText = text.slice(0, 8000);
+      } catch (pdfError) {
+        console.error('PDF parsing error:', pdfError);
+        throw new Error('Failed to extract text from PDF file');
+      }
     } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
       // Parse DOCX
       const arrayBuffer = await fileData.arrayBuffer();
