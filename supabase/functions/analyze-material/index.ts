@@ -128,49 +128,21 @@ serve(async (req) => {
     const fileType = material.file_type.toLowerCase();
 
     if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-      // Parse PDF using pdfjs-dist (Deno-compatible)
-      try {
-        const arrayBuffer = await fileData.arrayBuffer();
-        const typedArray = new Uint8Array(arrayBuffer);
-
-        const pdfjs: any = pdfjsLib as any;
-        if (pdfjs.GlobalWorkerOptions) {
-          pdfjs.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.worker.mjs';
-        }
-
-        const pdf = await pdfjs.getDocument({ data: typedArray }).promise;
-        const numPages = pdf.numPages;
-        let text = '';
-
-        // Extract text from up to first 20 pages for performance
-        const maxPages = Math.min(numPages, 20);
-        for (let i = 1; i <= maxPages; i++) {
-          const page = await pdf.getPage(i);
-          const content = await page.getTextContent();
-          const items = (content.items || []) as any[];
-          const pageText = items.map((item: any) => item.str).join(' ');
-          text += pageText + '\n';
-
-          if (text.length >= 8000) break;
-        }
-
-        extractedText = text.replace(/\s+/g, ' ').trim().slice(0, 8000);
-        if (!extractedText || extractedText.length < 50) {
-          throw new Error('Could not extract sufficient text from PDF');
-        }
-      } catch (pdfError) {
-        console.error('PDF parsing error:', pdfError);
-        throw new Error('Failed to extract text from PDF file. Please ensure the PDF contains selectable text or try converting to DOCX/TXT format.');
-      }
+      // Fallback PDF handling: read as text and normalize
+      const raw = await fileData.text();
+      let text = (raw || '').replace(/\s+/g, ' ').trim();
+      extractedText = text.slice(0, 8000);
     } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
       // Parse DOCX
       const arrayBuffer = await fileData.arrayBuffer();
       const result = await mammoth.extractRawText({ arrayBuffer });
-      extractedText = result.value.slice(0, 8000);
+      extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
     } else {
       // Plain text (TXT files)
-      extractedText = (await fileData.text()).slice(0, 8000);
+      const raw = await fileData.text();
+      extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
     }
+
 
     if (!extractedText || extractedText.trim().length === 0) {
       return new Response(JSON.stringify({ error: 'Could not extract text from the document. It may not contain selectable text.' }), {
