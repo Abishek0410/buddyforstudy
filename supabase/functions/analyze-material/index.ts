@@ -133,11 +133,12 @@ serve(async (req) => {
         const arrayBuffer = await fileData.arrayBuffer();
         const typedArray = new Uint8Array(arrayBuffer);
 
-        // Configure PDF.js worker (required in some environments)
-        // @ts-ignore - GlobalWorkerOptions exists at runtime
-        (pdfjsLib as any).GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.worker.mjs';
+        const pdfjs: any = pdfjsLib as any;
+        if (pdfjs.GlobalWorkerOptions) {
+          pdfjs.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.worker.mjs';
+        }
 
-        const pdf = await (pdfjsLib as any).getDocument({ data: typedArray }).promise;
+        const pdf = await pdfjs.getDocument({ data: typedArray }).promise;
         const numPages = pdf.numPages;
         let text = '';
 
