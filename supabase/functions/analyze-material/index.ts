@@ -172,8 +172,8 @@ serve(async (req) => {
       extractedText = (await fileData.text()).slice(0, 8000);
     }
 
-    if (!extractedText || extractedText.trim().length < 50) {
-      return new Response(JSON.stringify({ error: 'Could not extract sufficient text from the document' }), {
+    if (!extractedText || extractedText.trim().length === 0) {
+      return new Response(JSON.stringify({ error: 'Could not extract text from the document. It may not contain selectable text.' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
