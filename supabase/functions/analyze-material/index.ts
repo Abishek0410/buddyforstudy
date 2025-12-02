@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+import * as pdfjsLib from 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.mjs';
 import mammoth from 'https://esm.sh/mammoth@1.6.0';
 
 const corsHeaders = {
@@ -127,19 +128,32 @@ serve(async (req) => {
     const fileType = material.file_type.toLowerCase();
 
     if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-      // Parse PDF using pdf-parse library (more Deno-compatible)
+      // Parse PDF using pdfjs-dist (Deno-compatible)
       try {
         const arrayBuffer = await fileData.arrayBuffer();
-        
-        // Use pdf-parse via esm.sh for better Deno compatibility
-        const pdfParse = (await import('https://esm.sh/pdf-parse@1.1.1')).default;
-        const pdfData = await pdfParse(new Uint8Array(arrayBuffer), {
-          max: 20, // Parse only first 20 pages for performance
-        });
+        const typedArray = new Uint8Array(arrayBuffer);
 
-        let text = pdfData.text || '';
+        // Configure PDF.js worker (required in some environments)
+        // @ts-ignore - GlobalWorkerOptions exists at runtime
+        (pdfjsLib as any).GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.worker.mjs';
+
+        const pdf = await (pdfjsLib as any).getDocument({ data: typedArray }).promise;
+        const numPages = pdf.numPages;
+        let text = '';
+
+        // Extract text from up to first 20 pages for performance
+        const maxPages = Math.min(numPages, 20);
+        for (let i = 1; i <= maxPages; i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          const items = (content.items || []) as any[];
+          const pageText = items.map((item: any) => item.str).join(' ');
+          text += pageText + '\n';
+
+          if (text.length >= 8000) break;
+        }
+
         extractedText = text.replace(/\s+/g, ' ').trim().slice(0, 8000);
-        
         if (!extractedText || extractedText.length < 50) {
           throw new Error('Could not extract sufficient text from PDF');
         }
