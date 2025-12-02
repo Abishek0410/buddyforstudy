@@ -1,10 +1,11 @@
 import { Button } from '@/components/ui/button';
 import { Link } from 'react-router-dom';
 import { GraduationCap, Sparkles, Brain, TrendingUp, Target } from 'lucide-react';
+import { Footer } from '@/components/Footer';
 
 const Index = () => {
   return (
-    <div className="min-h-screen bg-gradient-to-br from-background via-background to-secondary/10">
+    <div className="min-h-screen bg-gradient-to-br from-background via-background to-secondary/10 flex flex-col">
       <nav className="container mx-auto px-4 py-6 flex justify-between items-center">
         <div className="flex items-center gap-2">
           <GraduationCap className="h-8 w-8 text-primary" />
@@ -19,7 +20,7 @@ const Index = () => {
         </Link>
       </nav>
 
-      <main className="container mx-auto px-4 py-20">
+      <main className="container mx-auto px-4 py-20 flex-1">
         <div className="text-center max-w-4xl mx-auto mb-16 animate-in">
           <div className="flex items-center justify-center gap-2 mb-6">
             <Sparkles className="h-12 w-12 text-secondary animate-pulse" />
@@ -63,6 +64,8 @@ const Index = () => {
           </div>
         </div>
       </main>
+
+      <Footer />
     </div>
   );
 };

@@ -1,12 +1,33 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
-import * as pdfjsLib from 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.mjs';
 import mammoth from 'https://esm.sh/mammoth@1.6.0';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+
+// Chunk text for large documents to avoid token limits
+function chunkText(text: string, maxChunkSize = 6000): string[] {
+  const chunks: string[] = [];
+  let currentChunk = '';
+  const sentences = text.split(/(?<=[.!?])\s+/);
+
+  for (const sentence of sentences) {
+    if ((currentChunk + sentence).length > maxChunkSize && currentChunk.length > 0) {
+      chunks.push(currentChunk.trim());
+      currentChunk = sentence;
+    } else {
+      currentChunk += ' ' + sentence;
+    }
+  }
+
+  if (currentChunk.trim()) {
+    chunks.push(currentChunk.trim());
+  }
+
+  return chunks.length > 0 ? chunks : [text.slice(0, maxChunkSize)];
+}
 
 async function callLovableWithRetry(body: any, retries = 1) {
   const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
@@ -123,26 +144,37 @@ serve(async (req) => {
 
     if (downloadError) throw downloadError;
 
-    // Extract text based on file type
+    // Extract text based on file type - increased limit for large files
     let extractedText = '';
     const fileType = material.file_type.toLowerCase();
+    const MAX_TEXT_LENGTH = 15000; // Increased for better content capture
 
-    if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-      // Fallback PDF handling: read as text and normalize
-      const raw = await fileData.text();
-      let text = (raw || '').replace(/\s+/g, ' ').trim();
-      extractedText = text.slice(0, 8000);
-    } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
-      // Parse DOCX
-      const arrayBuffer = await fileData.arrayBuffer();
-      const result = await mammoth.extractRawText({ arrayBuffer });
-      extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
-    } else {
-      // Plain text (TXT files)
-      const raw = await fileData.text();
-      extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
+    console.log(`Processing file: ${material.file_name}, type: ${fileType}`);
+
+    try {
+      if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
+        // PDF handling: read as text and normalize
+        const raw = await fileData.text();
+        extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+      } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
+        // Parse DOCX
+        const arrayBuffer = await fileData.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+      } else {
+        // Plain text (TXT files)
+        const raw = await fileData.text();
+        extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+      }
+    } catch (extractionError) {
+      console.error('Text extraction error:', extractionError);
+      return new Response(JSON.stringify({ error: 'Failed to extract text from the document. Please try a different file format.' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
     }
 
+    console.log(`Extracted ${extractedText.length} characters`);
 
     if (!extractedText || extractedText.trim().length === 0) {
       return new Response(JSON.stringify({ error: 'Could not extract text from the document. It may not contain selectable text.' }), {
@@ -151,23 +183,63 @@ serve(async (req) => {
       });
     }
 
-    // Update material with extracted text
+    // Update material with extracted text immediately
     await supabaseAdmin
       .from('study_materials')
       .update({ extracted_text: extractedText })
       .eq('id', materialId);
 
-    // Call Lovable AI for analysis with structured output
+    // For large documents, process in chunks and create a condensed version for quiz generation
+    let contentForQuiz = extractedText;
+    const chunks = chunkText(extractedText, 6000);
+    
+    if (chunks.length > 2) {
+      console.log(`Large document detected: ${chunks.length} chunks. Condensing for quiz generation...`);
+      
+      // Summarize chunks to create condensed content for quiz
+      const chunkSummaries: string[] = [];
+      for (let i = 0; i < Math.min(chunks.length, 3); i++) {
+        try {
+          const summaryResponse = await callLovableWithRetry({
+            model: 'google/gemini-2.5-flash',
+            messages: [
+              {
+                role: 'system',
+                content: 'Extract key facts, concepts, and definitions from this text in a concise bullet format.'
+              },
+              {
+                role: 'user',
+                content: chunks[i]
+              }
+            ]
+          }, 1);
+          
+          if (summaryResponse.choices?.[0]?.message?.content) {
+            chunkSummaries.push(summaryResponse.choices[0].message.content);
+          }
+        } catch (chunkError) {
+          console.error(`Chunk ${i} summarization failed:`, chunkError);
+        }
+      }
+      
+      if (chunkSummaries.length > 0) {
+        contentForQuiz = chunkSummaries.join('\n\n');
+      }
+    }
+
+    console.log('Generating quiz from content...');
+
+    // Call Lovable AI for quiz generation
     const analysisData = await callLovableWithRetry({
       model: 'google/gemini-2.5-flash',
       messages: [
         {
           role: 'system',
-          content: 'You are an educational assessment expert. Analyze study materials and create comprehensive quizzes.'
+          content: 'You are an educational assessment expert. Generate quiz questions ONLY from the provided content. Do not use external knowledge. Each question must be based directly on facts from the material.'
         },
         {
           role: 'user',
-          content: `Analyze this study material and create a quiz.\n\nMaterial:\n${extractedText}`
+          content: `Create 10 multiple-choice questions based ONLY on this study material content. Questions must test understanding of the actual content provided.\n\nContent:\n${contentForQuiz}`
         }
       ],
       tools: [
