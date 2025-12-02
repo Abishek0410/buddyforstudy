@@ -1,12 +1,55 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
-import pdfParse from 'https://esm.sh/pdf-parse@1.1.1';
+import * as pdfjsLib from 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.mjs';
 import mammoth from 'https://esm.sh/mammoth@1.6.0';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+
+async function callLovableWithRetry(body: any, retries = 1) {
+  const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
+  if (!LOVABLE_API_KEY) {
+    throw new Error('LOVABLE_API_KEY is not configured');
+  }
+
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const response = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${LOVABLE_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+
+      if (!response.ok) {
+        const text = await response.text();
+        console.error('AI gateway error:', response.status, text);
+        if (response.status === 402) {
+          throw new Error('AI credits exhausted. Please add funds to your Lovable AI workspace.');
+        }
+        if (response.status === 429) {
+          throw new Error('AI rate limit exceeded. Please wait a moment and try again.');
+        }
+        throw new Error(`AI gateway error (${response.status})`);
+      }
+
+      return await response.json();
+    } catch (err) {
+      lastError = err;
+      console.error(`AI call failed (attempt ${attempt + 1}):`, err);
+      if (attempt === retries) break;
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+
+  throw lastError || new Error('Unknown AI error');
+}
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -85,15 +128,32 @@ serve(async (req) => {
     const fileType = material.file_type.toLowerCase();
 
     if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-      // Parse PDF using pdf-parse
+      // Parse PDF using pdfjs-dist (Deno-compatible)
       try {
         const arrayBuffer = await fileData.arrayBuffer();
-        const buffer = new Uint8Array(arrayBuffer);
-        
-        const pdfData = await pdfParse(buffer);
-        extractedText = pdfData.text.slice(0, 8000);
-        
-        if (!extractedText || extractedText.trim().length < 50) {
+        const typedArray = new Uint8Array(arrayBuffer);
+
+        // @ts-ignore - GlobalWorkerOptions exists at runtime
+        (pdfjsLib as any).GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@3.11.174/build/pdf.worker.mjs';
+
+        const pdf = await (pdfjsLib as any).getDocument({ data: typedArray }).promise;
+        const numPages = pdf.numPages;
+        let text = '';
+
+        // Extract text from up to first 20 pages for performance
+        const maxPages = Math.min(numPages, 20);
+        for (let i = 1; i <= maxPages; i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          const items = (content.items || []) as any[];
+          const pageText = items.map((item: any) => item.str).join(' ');
+          text += pageText + '\n';
+
+          if (text.length >= 8000) break;
+        }
+
+        extractedText = text.replace(/\s+/g, ' ').trim().slice(0, 8000);
+        if (!extractedText || extractedText.length < 50) {
           throw new Error('Could not extract sufficient text from PDF');
         }
       } catch (pdfError) {
@@ -124,78 +184,79 @@ serve(async (req) => {
       .eq('id', materialId);
 
     // Call Lovable AI for analysis with structured output
-    const LOVABLE_API_KEY = Deno.env.get('LOVABLE_API_KEY');
-    
-    const analysisResponse = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${LOVABLE_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        messages: [
-          { 
-            role: 'system', 
-            content: 'You are an educational assessment expert. Analyze study materials and create comprehensive quizzes.'
-          },
-          { 
-            role: 'user', 
-            content: `Analyze this study material and create a quiz.\n\nMaterial:\n${extractedText}`
-          }
-        ],
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'create_quiz',
-              description: 'Generate a quiz with summary and questions from study material',
-              parameters: {
-                type: 'object',
-                properties: {
-                  summary: {
-                    type: 'string',
-                    description: 'A concise 2-3 sentence summary of the study material'
-                  },
-                  questions: {
-                    type: 'array',
-                    description: 'Array of 10 multiple-choice questions',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        question_text: { type: 'string' },
-                        option_a: { type: 'string' },
-                        option_b: { type: 'string' },
-                        option_c: { type: 'string' },
-                        option_d: { type: 'string' },
-                        correct_answer: { 
-                          type: 'string',
-                          enum: ['A', 'B', 'C', 'D']
-                        }
-                      },
-                      required: ['question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'correct_answer']
-                    },
-                    minItems: 10,
-                    maxItems: 10
-                  }
+    const analysisData = await callLovableWithRetry({
+      model: 'google/gemini-2.5-flash',
+      messages: [
+        {
+          role: 'system',
+          content: 'You are an educational assessment expert. Analyze study materials and create comprehensive quizzes.'
+        },
+        {
+          role: 'user',
+          content: `Analyze this study material and create a quiz.\n\nMaterial:\n${extractedText}`
+        }
+      ],
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'create_quiz',
+            description: 'Generate a quiz with summary and questions from study material',
+            parameters: {
+              type: 'object',
+              properties: {
+                summary: {
+                  type: 'string',
+                  description: 'A concise 2-3 sentence summary of the study material'
                 },
-                required: ['summary', 'questions']
-              }
+                questions: {
+                  type: 'array',
+                  description: 'Array of 10 multiple-choice questions',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      question_text: { type: 'string' },
+                      option_a: { type: 'string' },
+                      option_b: { type: 'string' },
+                      option_c: { type: 'string' },
+                      option_d: { type: 'string' },
+                      correct_answer: {
+                        type: 'string',
+                        enum: ['A', 'B', 'C', 'D']
+                      }
+                    },
+                    required: ['question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'correct_answer']
+                  },
+                  minItems: 10,
+                  maxItems: 10
+                }
+              },
+              required: ['summary', 'questions']
             }
           }
-        ],
-        tool_choice: { type: 'function', function: { name: 'create_quiz' } }
-      }),
-    });
+        }
+      ],
+      tool_choice: { type: 'function', function: { name: 'create_quiz' } }
+    }, 1);
 
-    const analysisData = await analysisResponse.json();
-    console.log('AI Response:', JSON.stringify(analysisData));
-    
+    console.log('AI quiz response:', JSON.stringify(analysisData));
+
     if (!analysisData.choices?.[0]?.message?.tool_calls?.[0]) {
       throw new Error('AI did not return structured quiz data');
     }
 
-    const quizData = JSON.parse(analysisData.choices[0].message.tool_calls[0].function.arguments);
+    const quizArgs = analysisData.choices[0].message.tool_calls[0].function.arguments;
+    let quizData: any;
+    try {
+      quizData = typeof quizArgs === 'string' ? JSON.parse(quizArgs) : quizArgs;
+    } catch (e) {
+      console.error('Failed to parse quiz data JSON:', quizArgs);
+      throw new Error('AI returned invalid quiz data');
+    }
+
+    if (!quizData.questions || !Array.isArray(quizData.questions) || quizData.questions.length === 0) {
+      throw new Error('AI did not generate any quiz questions');
+    }
 
     // Create analysis record
     const { data: analysis, error: analysisInsertError } = await supabaseAdmin
@@ -230,68 +291,66 @@ serve(async (req) => {
 
     if (questionsError) throw questionsError;
 
-    // Generate study tips
-    const tipsResponse = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${LOVABLE_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'google/gemini-2.5-flash',
-        messages: [
-          { 
-            role: 'system', 
-            content: 'You are a study coach providing personalized learning tips.'
-          },
-          { 
-            role: 'user', 
-            content: `Based on this study material summary, provide 3 personalized study tips:\n\n${quizData.summary}`
-          }
-        ],
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'generate_tips',
-              description: 'Generate study tips',
-              parameters: {
-                type: 'object',
-                properties: {
-                  tips: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        category: { type: 'string' },
-                        tip_text: { type: 'string' }
-                      },
-                      required: ['category', 'tip_text']
+    // Generate study tips (best-effort; analysis and quiz are already created)
+    const tipsBody = {
+      model: 'google/gemini-2.5-flash',
+      messages: [
+        {
+          role: 'system',
+          content: 'You are a study coach providing personalized learning tips.'
+        },
+        {
+          role: 'user',
+          content: `Based on this study material summary, provide 3 personalized study tips:\n\n${quizData.summary}`
+        }
+      ],
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'generate_tips',
+            description: 'Generate study tips',
+            parameters: {
+              type: 'object',
+              properties: {
+                tips: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      category: { type: 'string' },
+                      tip_text: { type: 'string' }
                     },
-                    minItems: 3,
-                    maxItems: 3
-                  }
-                },
-                required: ['tips']
-              }
+                    required: ['category', 'tip_text']
+                  },
+                  minItems: 3,
+                  maxItems: 3
+                }
+              },
+              required: ['tips']
             }
           }
-        ],
-        tool_choice: { type: 'function', function: { name: 'generate_tips' } }
-      }),
-    });
+        }
+      ],
+      tool_choice: { type: 'function', function: { name: 'generate_tips' } }
+    };
 
-    const tipsData = await tipsResponse.json();
-    if (tipsData.choices?.[0]?.message?.tool_calls?.[0]) {
-      const tips = JSON.parse(tipsData.choices[0].message.tool_calls[0].function.arguments);
-      const tipsToInsert = tips.tips.map((tip: any) => ({
-        user_id: material.user_id,
-        analysis_id: analysis.id,
-        category: tip.category,
-        tip_text: tip.tip_text
-      }));
+    try {
+      const tipsData = await callLovableWithRetry(tipsBody, 1);
+      if (tipsData.choices?.[0]?.message?.tool_calls?.[0]) {
+        const tipsArgs = tipsData.choices[0].message.tool_calls[0].function.arguments;
+        const tips = typeof tipsArgs === 'string' ? JSON.parse(tipsArgs) : tipsArgs;
+        const tipsToInsert = tips.tips.map((tip: any) => ({
+          user_id: material.user_id,
+          analysis_id: analysis.id,
+          category: tip.category,
+          tip_text: tip.tip_text
+        }));
 
-      await supabaseAdmin.from('study_tips').insert(tipsToInsert);
+        await supabaseAdmin.from('study_tips').insert(tipsToInsert);
+      }
+    } catch (tipsError) {
+      console.error('Study tips generation failed, continuing without tips:', tipsError);
     }
 
     return new Response(JSON.stringify({ success: true }), {
