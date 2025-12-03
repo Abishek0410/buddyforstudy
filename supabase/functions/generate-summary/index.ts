@@ -150,20 +150,36 @@ serve(async (req) => {
 
       const fileType = material.file_type.toLowerCase();
 
+      const MAX_TEXT = 20000;
+      
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
         const raw = await fileData.text();
-        extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 15000);
+        // Filter binary noise, keep readable text
+        const cleaned = raw.replace(/[^\x20-\x7E\u00A0-\u00FF\u0100-\u017F\n\r\t]/g, ' ')
+                          .replace(/\s+/g, ' ')
+                          .trim();
+        
+        const words = cleaned.match(/[a-zA-Z]{3,}/g) || [];
+        if (words.length < 20) {
+          return new Response(JSON.stringify({ 
+            error: 'This PDF does not contain extractable text. Please use DOCX or TXT format.' 
+          }), {
+            status: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+        extractedText = cleaned.slice(0, MAX_TEXT);
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
-        extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, 15000);
+        extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
       } else {
         const raw = await fileData.text();
-        extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, 15000);
+        extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
       }
 
-      if (!extractedText || extractedText.trim().length === 0) {
-        return new Response(JSON.stringify({ error: 'Could not extract text from the document.' }), {
+      if (!extractedText || extractedText.length < 100) {
+        return new Response(JSON.stringify({ error: 'Document does not contain enough readable text.' }), {
           status: 400,
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
@@ -205,17 +221,22 @@ serve(async (req) => {
       combinedContent = chunkSummaries.join('\n\n');
     }
 
-    // Generate the final topic-wise summary
+    // Generate the final topic-wise summary - strictly from content
     const summaryResponse = await callLovableWithRetry({
       model: 'google/gemini-2.5-flash',
       messages: [
         {
           role: 'system',
-          content: 'You are an expert educational content summarizer. Create detailed, topic-wise summaries that help students understand and retain information.'
+          content: `You are a study material summarizer. Create summaries ONLY from the provided text.
+RULES:
+- Summarize ONLY what is in the content - do not add external information
+- Identify main topics and key points from the actual text
+- Use terminology and concepts as they appear in the material
+- If content is limited, provide a shorter but accurate summary`
         },
         {
           role: 'user',
-          content: `Create a comprehensive topic-wise summary of this study material. Organize it by main topics and subtopics.\n\nContent:\n${combinedContent}`
+          content: `Summarize this study material by topic. Use ONLY information from the text below:\n\n---CONTENT---\n${combinedContent}\n---END---`
         }
       ],
       tools: [

@@ -144,31 +144,49 @@ serve(async (req) => {
 
     if (downloadError) throw downloadError;
 
-    // Extract text based on file type - increased limit for large files
+    // Extract text based on file type
     let extractedText = '';
     const fileType = material.file_type.toLowerCase();
-    const MAX_TEXT_LENGTH = 15000; // Increased for better content capture
+    const MAX_TEXT_LENGTH = 20000;
+    const MIN_MEANINGFUL_LENGTH = 100;
 
     console.log(`Processing file: ${material.file_name}, type: ${fileType}`);
 
     try {
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-        // PDF handling: read as text and normalize
+        // PDF: Try to extract readable text, filter out binary garbage
         const raw = await fileData.text();
-        extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+        // Filter to keep only printable ASCII and common unicode, remove binary noise
+        const cleaned = raw.replace(/[^\x20-\x7E\u00A0-\u00FF\u0100-\u017F\n\r\t]/g, ' ')
+                          .replace(/\s+/g, ' ')
+                          .trim();
+        
+        // Check if we got meaningful text (not just random bytes)
+        const wordPattern = /[a-zA-Z]{3,}/g;
+        const words = cleaned.match(wordPattern) || [];
+        
+        if (words.length < 20) {
+          return new Response(JSON.stringify({ 
+            error: 'This PDF does not contain extractable text. Please convert it to DOCX or TXT format, or use a PDF with selectable text.' 
+          }), {
+            status: 400,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+        
+        extractedText = cleaned.slice(0, MAX_TEXT_LENGTH);
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
-        // Parse DOCX
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
         extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
       } else {
-        // Plain text (TXT files)
+        // Plain text files
         const raw = await fileData.text();
         extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
       }
     } catch (extractionError) {
       console.error('Text extraction error:', extractionError);
-      return new Response(JSON.stringify({ error: 'Failed to extract text from the document. Please try a different file format.' }), {
+      return new Response(JSON.stringify({ error: 'Failed to extract text. Please try a different file format (TXT or DOCX recommended).' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
@@ -176,8 +194,11 @@ serve(async (req) => {
 
     console.log(`Extracted ${extractedText.length} characters`);
 
-    if (!extractedText || extractedText.trim().length === 0) {
-      return new Response(JSON.stringify({ error: 'Could not extract text from the document. It may not contain selectable text.' }), {
+    // Validate meaningful content
+    if (!extractedText || extractedText.length < MIN_MEANINGFUL_LENGTH) {
+      return new Response(JSON.stringify({ 
+        error: 'The document does not contain enough readable text. Please upload a document with more content.' 
+      }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
@@ -229,17 +250,23 @@ serve(async (req) => {
 
     console.log('Generating quiz from content...');
 
-    // Call Lovable AI for quiz generation
+    // Call Lovable AI for quiz generation - strict content-based questions
     const analysisData = await callLovableWithRetry({
       model: 'google/gemini-2.5-flash',
       messages: [
         {
           role: 'system',
-          content: 'You are an educational assessment expert. Generate quiz questions ONLY from the provided content. Do not use external knowledge. Each question must be based directly on facts from the material.'
+          content: `You are a quiz generator that creates questions STRICTLY from provided text. 
+CRITICAL RULES:
+- Every question MUST be answerable using ONLY the provided content
+- Do NOT use any external knowledge or make assumptions
+- Questions must reference specific facts, terms, or concepts from the text
+- If the content is insufficient, create fewer questions but keep them accurate
+- All answer options must be plausible based on the content context`
         },
         {
           role: 'user',
-          content: `Create 10 multiple-choice questions based ONLY on this study material content. Questions must test understanding of the actual content provided.\n\nContent:\n${contentForQuiz}`
+          content: `Generate 10 multiple-choice questions based STRICTLY on the following study material. Each question must be directly answerable from this text:\n\n---START OF CONTENT---\n${contentForQuiz}\n---END OF CONTENT---`
         }
       ],
       tools: [
