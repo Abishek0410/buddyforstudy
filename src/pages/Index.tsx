@@ -2,6 +2,7 @@ import { Button } from '@/components/ui/button';
 import { Link } from 'react-router-dom';
 import { GraduationCap, Sparkles, Brain, TrendingUp, Target } from 'lucide-react';
 import { Footer } from '@/components/Footer';
+import { HowItWorksModal } from '@/components/HowItWorksModal';
 
 const Index = () => {
   return (
@@ -13,11 +14,7 @@ const Index = () => {
             StudyBuddy
           </span>
         </div>
-        <Link to="/auth">
-          <Button variant="outline" className="border-primary/20 hover:bg-primary/10">
-            Get Started
-          </Button>
-        </Link>
+        <HowItWorksModal />
       </nav>
 
       <main className="container mx-auto px-4 py-20 flex-1">

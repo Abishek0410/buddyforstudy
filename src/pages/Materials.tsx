@@ -213,7 +213,7 @@ export default function Materials() {
                   Uploaded {new Date(material.upload_date).toLocaleDateString()}
                 </p>
                 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {/* View Summary Button - Always available */}
                   <Button 
                     className="w-full bg-gradient-to-r from-primary/80 to-secondary/80" 

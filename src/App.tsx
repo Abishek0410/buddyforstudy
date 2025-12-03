@@ -6,6 +6,7 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AuthProvider } from "./contexts/AuthContext";
 import { AppSidebar } from "./components/AppSidebar";
+import { Footer } from "./components/Footer";
 import ProtectedRoute from "./components/ProtectedRoute";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
@@ -23,11 +24,14 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => (
   <SidebarProvider>
     <div className="flex min-h-screen w-full">
       <AppSidebar />
-      <main className="flex-1 overflow-auto">
+      <main className="flex-1 overflow-auto flex flex-col">
         <header className="sticky top-0 z-10 h-14 flex items-center border-b border-border bg-background/80 backdrop-blur-sm px-4">
           <SidebarTrigger />
         </header>
-        {children}
+        <div className="flex-1">
+          {children}
+        </div>
+        <Footer className="mt-auto" />
       </main>
     </div>
   </SidebarProvider>
