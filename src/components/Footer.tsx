@@ -1,13 +1,17 @@
 import { Instagram, Mail, User } from 'lucide-react';
 
-export function Footer() {
+interface FooterProps {
+  className?: string;
+}
+
+export function Footer({ className = '' }: FooterProps) {
   return (
-    <footer className="w-full py-8 mt-16 border-t border-primary/10 bg-background/50 backdrop-blur-sm">
+    <footer className={`w-full py-8 mt-16 border-t border-primary/10 bg-background/50 backdrop-blur-sm ${className}`}>
       <div className="container mx-auto px-4">
         <div className="flex flex-col md:flex-row items-center justify-center gap-6 text-sm text-muted-foreground">
           <div className="flex items-center gap-2">
             <User className="h-4 w-4 text-primary" />
-            <span>Abishek</span>
+            <span>Abishek N N</span>
           </div>
           
           <div className="hidden md:block w-px h-4 bg-primary/20" />
