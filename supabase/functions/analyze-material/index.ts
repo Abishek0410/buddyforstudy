@@ -166,73 +166,83 @@ serve(async (req) => {
 
     try {
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-        // Extract text from PDF by decoding and filtering readable content
+        // Enhanced PDF text extraction
         const arrayBuffer = await fileData.arrayBuffer();
         const bytes = new Uint8Array(arrayBuffer);
-        
-        // Decode as text and extract readable portions
         const decoder = new TextDecoder('utf-8', { fatal: false });
         const rawText = decoder.decode(bytes);
         
-        // Extract text between stream markers and parentheses (common PDF text locations)
         const textParts: string[] = [];
         
-        // Method 1: Extract text from parentheses (common in PDF)
-        const parenMatches = rawText.match(/\(([^()]{3,})\)/g) || [];
-        for (const match of parenMatches) {
-          const content = match.slice(1, -1);
-          // Filter out binary-looking content
-          if (/^[a-zA-Z0-9\s.,;:!?'"()-]+$/.test(content) && content.length > 3) {
+        // Method 1: Extract text from PDF string literals (text in parentheses)
+        const stringMatches = rawText.match(/\(([^\\()]{2,})\)/g) || [];
+        for (const match of stringMatches) {
+          let content = match.slice(1, -1);
+          // Decode PDF escape sequences
+          content = content
+            .replace(/\\n/g, ' ')
+            .replace(/\\r/g, ' ')
+            .replace(/\\t/g, ' ')
+            .replace(/\\\(/g, '(')
+            .replace(/\\\)/g, ')')
+            .replace(/\\\\/g, '\\');
+          // Keep only readable text
+          if (/[a-zA-Z]{2,}/.test(content) && content.length >= 2) {
             textParts.push(content);
           }
         }
         
-        // Method 2: Extract readable sentence-like patterns
-        const sentenceMatches = rawText.match(/[A-Z][a-z]+(?:\s+[a-zA-Z]+){2,}[.!?]?/g) || [];
-        textParts.push(...sentenceMatches);
-        
-        // Method 3: Look for BT/ET text blocks
-        const btEtMatches = rawText.match(/BT[\s\S]*?ET/g) || [];
-        for (const block of btEtMatches) {
-          const tjMatches = block.match(/\[([^\]]+)\]\s*TJ/g) || [];
+        // Method 2: Extract from BT/ET text blocks (PDF text operators)
+        const textBlocks = rawText.match(/BT[\s\S]{1,5000}?ET/g) || [];
+        for (const block of textBlocks) {
+          // Extract Tj and TJ operators
+          const tjMatches = block.match(/\(([^)]+)\)\s*Tj/g) || [];
           for (const tj of tjMatches) {
-            const innerText = tj.match(/\(([^)]+)\)/g) || [];
-            textParts.push(...innerText.map(t => t.slice(1, -1)));
+            const inner = tj.match(/\(([^)]+)\)/);
+            if (inner) textParts.push(inner[1]);
+          }
+          // Handle TJ arrays
+          const tjArrays = block.match(/\[([^\]]+)\]\s*TJ/gi) || [];
+          for (const arr of tjArrays) {
+            const innerStrings = arr.match(/\(([^)]+)\)/g) || [];
+            textParts.push(...innerStrings.map(s => s.slice(1, -1)));
           }
         }
         
-        // Combine and clean
-        const combined = textParts.join(' ')
-          .replace(/[^\x20-\x7E\s]/g, '') // Remove non-printable
+        // Method 3: Extract readable word sequences from raw content
+        const wordSequences = rawText.match(/[A-Za-z][a-z]+(?:\s+[A-Za-z][a-z]+){2,}/g) || [];
+        textParts.push(...wordSequences);
+        
+        // Combine, deduplicate, and clean
+        const uniqueParts = [...new Set(textParts)];
+        let combined = uniqueParts.join(' ')
+          .replace(/[^\x20-\x7E]/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
         
-        extractedText = combined.slice(0, MAX_TEXT_LENGTH);
+        // Remove PDF artifacts
+        combined = combined.replace(/\b(obj|endobj|stream|endstream|xref|startxref|trailer|PDF)\b/gi, ' ');
+        combined = combined.replace(/\s+/g, ' ').trim();
         
-        // If extraction yielded little content, try simpler approach
-        if (extractedText.length < MIN_MEANINGFUL_LENGTH) {
-          const simpleText = rawText
-            .replace(/[^\x20-\x7E\s]/g, '')
-            .replace(/\s+/g, ' ')
-            .replace(/(%PDF|obj|endobj|stream|endstream|xref|startxref|trailer)/gi, ' ')
-            .trim();
-          
-          // Extract only word sequences
-          const words = simpleText.match(/[a-zA-Z]{2,}(?:\s+[a-zA-Z]{2,}){1,}/g) || [];
-          extractedText = words.join(' ').slice(0, MAX_TEXT_LENGTH);
-        }
+        extractedText = combined.slice(0, MAX_TEXT_LENGTH);
+        console.log(`PDF extraction: ${extractedText.length} chars from ${textParts.length} text parts`);
+        
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
+        // DOCX extraction using mammoth
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
         extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+        console.log(`DOCX extraction: ${extractedText.length} chars`);
+        
       } else {
-        // Plain text files
+        // Plain text files (TXT, etc.)
         const raw = await fileData.text();
         extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LENGTH);
+        console.log(`TXT extraction: ${extractedText.length} chars`);
       }
     } catch (extractionError) {
       console.error('Text extraction error:', extractionError);
-      return new Response(JSON.stringify({ error: 'Failed to extract text. Please try uploading a DOCX or TXT file for best results.' }), {
+      return new Response(JSON.stringify({ error: 'Failed to extract text from document. Please ensure the file is not corrupted.' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
