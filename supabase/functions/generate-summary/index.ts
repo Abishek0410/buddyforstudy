@@ -153,22 +153,12 @@ serve(async (req) => {
       const MAX_TEXT = 20000;
       
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-        const raw = await fileData.text();
-        // Filter binary noise, keep readable text
-        const cleaned = raw.replace(/[^\x20-\x7E\u00A0-\u00FF\u0100-\u017F\n\r\t]/g, ' ')
-                          .replace(/\s+/g, ' ')
-                          .trim();
-        
-        const words = cleaned.match(/[a-zA-Z]{3,}/g) || [];
-        if (words.length < 20) {
-          return new Response(JSON.stringify({ 
-            error: 'This PDF does not contain extractable text. Please use DOCX or TXT format.' 
-          }), {
-            status: 400,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-          });
-        }
-        extractedText = cleaned.slice(0, MAX_TEXT);
+        return new Response(JSON.stringify({ 
+          error: 'PDF files cannot be processed directly. Please convert to DOCX or TXT format first.' 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
@@ -221,22 +211,26 @@ serve(async (req) => {
       combinedContent = chunkSummaries.join('\n\n');
     }
 
-    // Generate the final topic-wise summary - strictly from content
+    // Generate the final topic-wise summary - strictly from educational content
     const summaryResponse = await callLovableWithRetry({
       model: 'google/gemini-2.5-flash',
       messages: [
         {
           role: 'system',
-          content: `You are a study material summarizer. Create summaries ONLY from the provided text.
-RULES:
-- Summarize ONLY what is in the content - do not add external information
-- Identify main topics and key points from the actual text
-- Use terminology and concepts as they appear in the material
-- If content is limited, provide a shorter but accurate summary`
+          content: `You are an educational content summarizer. Summarize the EDUCATIONAL TOPICS being taught.
+
+STRICT RULES:
+1. Identify and summarize the SUBJECT MATTER (e.g., science topics, historical events, theories, concepts)
+2. NEVER include information about:
+   - File formats or document structure
+   - Technical metadata or encoding
+   - How the content was formatted
+3. Focus ONLY on: main topics, definitions, key concepts, important facts, and learning objectives
+4. Present the summary as if you're helping a student understand what they need to learn`
         },
         {
           role: 'user',
-          content: `Summarize this study material by topic. Use ONLY information from the text below:\n\n---CONTENT---\n${combinedContent}\n---END---`
+          content: `Summarize the educational topics and concepts from this study material:\n\n${combinedContent}`
         }
       ],
       tools: [
