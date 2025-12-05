@@ -153,7 +153,7 @@ serve(async (req) => {
       const MAX_TEXT = 20000;
       
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-        // Extract text from PDF by decoding and filtering readable content
+        // Enhanced PDF text extraction
         const arrayBuffer = await fileData.arrayBuffer();
         const bytes = new Uint8Array(arrayBuffer);
         const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -161,42 +161,55 @@ serve(async (req) => {
         
         const textParts: string[] = [];
         
-        // Extract text from parentheses
-        const parenMatches = rawText.match(/\(([^()]{3,})\)/g) || [];
-        for (const match of parenMatches) {
-          const content = match.slice(1, -1);
-          if (/^[a-zA-Z0-9\s.,;:!?'"()-]+$/.test(content) && content.length > 3) {
+        // Method 1: Extract text from PDF string literals
+        const stringMatches = rawText.match(/\(([^\\()]{2,})\)/g) || [];
+        for (const match of stringMatches) {
+          let content = match.slice(1, -1);
+          content = content.replace(/\\n/g, ' ').replace(/\\r/g, ' ').replace(/\\t/g, ' ');
+          if (/[a-zA-Z]{2,}/.test(content) && content.length >= 2) {
             textParts.push(content);
           }
         }
         
-        // Extract readable sentence patterns
-        const sentenceMatches = rawText.match(/[A-Z][a-z]+(?:\s+[a-zA-Z]+){2,}[.!?]?/g) || [];
-        textParts.push(...sentenceMatches);
+        // Method 2: Extract from BT/ET text blocks
+        const textBlocks = rawText.match(/BT[\s\S]{1,5000}?ET/g) || [];
+        for (const block of textBlocks) {
+          const tjMatches = block.match(/\(([^)]+)\)\s*Tj/g) || [];
+          for (const tj of tjMatches) {
+            const inner = tj.match(/\(([^)]+)\)/);
+            if (inner) textParts.push(inner[1]);
+          }
+          const tjArrays = block.match(/\[([^\]]+)\]\s*TJ/gi) || [];
+          for (const arr of tjArrays) {
+            const innerStrings = arr.match(/\(([^)]+)\)/g) || [];
+            textParts.push(...innerStrings.map(s => s.slice(1, -1)));
+          }
+        }
         
-        const combined = textParts.join(' ')
-          .replace(/[^\x20-\x7E\s]/g, '')
+        // Method 3: Extract readable word sequences
+        const wordSequences = rawText.match(/[A-Za-z][a-z]+(?:\s+[A-Za-z][a-z]+){2,}/g) || [];
+        textParts.push(...wordSequences);
+        
+        const uniqueParts = [...new Set(textParts)];
+        let combined = uniqueParts.join(' ')
+          .replace(/[^\x20-\x7E]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .replace(/\b(obj|endobj|stream|endstream|xref|startxref|trailer|PDF)\b/gi, ' ')
           .replace(/\s+/g, ' ')
           .trim();
         
         extractedText = combined.slice(0, MAX_TEXT);
+        console.log(`PDF extraction: ${extractedText.length} chars`);
         
-        if (extractedText.length < 100) {
-          const simpleText = rawText
-            .replace(/[^\x20-\x7E\s]/g, '')
-            .replace(/\s+/g, ' ')
-            .replace(/(%PDF|obj|endobj|stream|endstream|xref|startxref|trailer)/gi, ' ')
-            .trim();
-          const words = simpleText.match(/[a-zA-Z]{2,}(?:\s+[a-zA-Z]{2,}){1,}/g) || [];
-          extractedText = words.join(' ').slice(0, MAX_TEXT);
-        }
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
         extractedText = (result.value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+        console.log(`DOCX extraction: ${extractedText.length} chars`);
       } else {
         const raw = await fileData.text();
         extractedText = (raw || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT);
+        console.log(`TXT extraction: ${extractedText.length} chars`);
       }
 
       if (!extractedText || extractedText.length < 100) {
