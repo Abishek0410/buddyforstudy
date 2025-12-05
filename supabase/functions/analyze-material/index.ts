@@ -152,16 +152,16 @@ serve(async (req) => {
 
     console.log(`Processing file: ${material.file_name}, type: ${fileType}`);
 
-    // Helper to check if text is educational content (not PDF metadata)
-    const isEducationalContent = (text: string): boolean => {
-      // Check for PDF structure markers that indicate binary/metadata extraction
-      const pdfMarkers = ['%PDF-', '/FlateDecode', '/Length', 'obj', 'endobj', 'stream', 'endstream', '/Filter'];
+    // Helper to check if text is readable content (not pure binary/metadata)
+    const isReadableContent = (text: string): boolean => {
+      // Check for excessive PDF structure markers
+      const pdfMarkers = ['%PDF-', '/FlateDecode', '/Filter', '/Length '];
       const markerCount = pdfMarkers.filter(m => text.includes(m)).length;
       if (markerCount >= 3) return false;
       
-      // Check for meaningful sentences (at least some words 4+ chars connected)
-      const sentences = text.match(/[A-Z][a-z]{3,}(\s+[a-z]{3,}){2,}/g) || [];
-      return sentences.length >= 3;
+      // Check if text has reasonable word content (at least some 3+ letter words)
+      const words = text.match(/[a-zA-Z]{3,}/g) || [];
+      return words.length >= 20;
     };
 
     try {
@@ -250,9 +250,9 @@ serve(async (req) => {
       });
     }
 
-    if (!isEducationalContent(extractedText)) {
+    if (!isReadableContent(extractedText)) {
       return new Response(JSON.stringify({ 
-        error: 'Could not extract readable educational content. Please upload a DOCX or TXT file with clear text content.' 
+        error: 'Could not extract readable content. Please upload a DOCX or TXT file for better results.' 
       }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
