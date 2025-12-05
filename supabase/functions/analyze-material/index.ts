@@ -148,33 +148,31 @@ serve(async (req) => {
     let extractedText = '';
     const fileType = material.file_type.toLowerCase();
     const MAX_TEXT_LENGTH = 20000;
-    const MIN_MEANINGFUL_LENGTH = 100;
+    const MIN_MEANINGFUL_LENGTH = 200;
 
     console.log(`Processing file: ${material.file_name}, type: ${fileType}`);
 
+    // Helper to check if text is educational content (not PDF metadata)
+    const isEducationalContent = (text: string): boolean => {
+      // Check for PDF structure markers that indicate binary/metadata extraction
+      const pdfMarkers = ['%PDF-', '/FlateDecode', '/Length', 'obj', 'endobj', 'stream', 'endstream', '/Filter'];
+      const markerCount = pdfMarkers.filter(m => text.includes(m)).length;
+      if (markerCount >= 3) return false;
+      
+      // Check for meaningful sentences (at least some words 4+ chars connected)
+      const sentences = text.match(/[A-Z][a-z]{3,}(\s+[a-z]{3,}){2,}/g) || [];
+      return sentences.length >= 3;
+    };
+
     try {
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-        // PDF: Try to extract readable text, filter out binary garbage
-        const raw = await fileData.text();
-        // Filter to keep only printable ASCII and common unicode, remove binary noise
-        const cleaned = raw.replace(/[^\x20-\x7E\u00A0-\u00FF\u0100-\u017F\n\r\t]/g, ' ')
-                          .replace(/\s+/g, ' ')
-                          .trim();
-        
-        // Check if we got meaningful text (not just random bytes)
-        const wordPattern = /[a-zA-Z]{3,}/g;
-        const words = cleaned.match(wordPattern) || [];
-        
-        if (words.length < 20) {
-          return new Response(JSON.stringify({ 
-            error: 'This PDF does not contain extractable text. Please convert it to DOCX or TXT format, or use a PDF with selectable text.' 
-          }), {
-            status: 400,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-          });
-        }
-        
-        extractedText = cleaned.slice(0, MAX_TEXT_LENGTH);
+        // PDFs cannot be reliably extracted in Deno - reject with clear message
+        return new Response(JSON.stringify({ 
+          error: 'PDF files cannot be processed directly. Please convert your PDF to DOCX or TXT format using an online converter (like smallpdf.com or ilovepdf.com), then upload the converted file.' 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        });
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
@@ -186,7 +184,7 @@ serve(async (req) => {
       }
     } catch (extractionError) {
       console.error('Text extraction error:', extractionError);
-      return new Response(JSON.stringify({ error: 'Failed to extract text. Please try a different file format (TXT or DOCX recommended).' }), {
+      return new Response(JSON.stringify({ error: 'Failed to extract text. Please try TXT or DOCX format.' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       });
@@ -194,10 +192,19 @@ serve(async (req) => {
 
     console.log(`Extracted ${extractedText.length} characters`);
 
-    // Validate meaningful content
+    // Validate meaningful educational content
     if (!extractedText || extractedText.length < MIN_MEANINGFUL_LENGTH) {
       return new Response(JSON.stringify({ 
         error: 'The document does not contain enough readable text. Please upload a document with more content.' 
+      }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      });
+    }
+
+    if (!isEducationalContent(extractedText)) {
+      return new Response(JSON.stringify({ 
+        error: 'Could not extract readable educational content. Please upload a DOCX or TXT file with clear text content.' 
       }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -250,23 +257,27 @@ serve(async (req) => {
 
     console.log('Generating quiz from content...');
 
-    // Call Lovable AI for quiz generation - strict content-based questions
+    // Call Lovable AI for quiz generation - strict educational content-based questions
     const analysisData = await callLovableWithRetry({
       model: 'google/gemini-2.5-flash',
       messages: [
         {
           role: 'system',
-          content: `You are a quiz generator that creates questions STRICTLY from provided text. 
-CRITICAL RULES:
-- Every question MUST be answerable using ONLY the provided content
-- Do NOT use any external knowledge or make assumptions
-- Questions must reference specific facts, terms, or concepts from the text
-- If the content is insufficient, create fewer questions but keep them accurate
-- All answer options must be plausible based on the content context`
+          content: `You are an educational quiz generator. Create questions about the EDUCATIONAL TOPICS and CONCEPTS in the study material.
+
+STRICT RULES:
+1. Generate questions about the SUBJECT MATTER being taught (e.g., science concepts, historical events, definitions, theories)
+2. NEVER create questions about:
+   - File formats, file types, or document structure
+   - PDF headers, encoding, or technical metadata
+   - How the document was created or formatted
+3. Focus on: definitions, concepts, facts, relationships, processes, and key terms from the syllabus/topics
+4. Each question must test understanding of the educational content
+5. All 4 answer options must be relevant to the topic being studied`
         },
         {
           role: 'user',
-          content: `Generate 10 multiple-choice questions based STRICTLY on the following study material. Each question must be directly answerable from this text:\n\n---START OF CONTENT---\n${contentForQuiz}\n---END OF CONTENT---`
+          content: `This is educational study material. Generate 10 multiple-choice questions that test the student's understanding of the TOPICS and CONCEPTS taught in this material:\n\n${contentForQuiz}`
         }
       ],
       tools: [
