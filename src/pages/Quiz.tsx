@@ -215,14 +215,14 @@ export default function Quiz() {
             ))}
           </div>
 
-          <h2 className="text-2xl font-semibold mb-6">{currentQuestion.question_text}</h2>
+          <h2 className="text-2xl md:text-3xl font-semibold mb-8 leading-relaxed tracking-tight">{currentQuestion.question_text}</h2>
 
-          <div className="space-y-3">
+          <div className="space-y-4">
             {options.map((option) => {
               const isSelected = selectedOption === option.key;
               const isCorrect = option.key === currentQuestion.correct_answer;
               
-              let buttonClass = 'w-full text-left p-4 border-2 transition-all hover:border-primary/50';
+              let buttonClass = 'w-full text-left p-5 border-2 rounded-xl transition-all hover:border-primary/50';
               
               if (showFeedback) {
                 if (isCorrect) {
@@ -246,15 +246,15 @@ export default function Quiz() {
                   className={buttonClass}
                 >
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <span className="font-bold text-primary">{option.key}.</span>
-                      <span>{option.value}</span>
+                    <div className="flex items-center gap-4">
+                      <span className="font-bold text-primary text-lg">{option.key}.</span>
+                      <span className="text-base md:text-lg leading-relaxed">{option.value}</span>
                     </div>
                     {showFeedback && isCorrect && (
-                      <CheckCircle2 className="h-5 w-5 text-green-500" />
+                      <CheckCircle2 className="h-6 w-6 text-green-500" />
                     )}
                     {showFeedback && isSelected && !isCorrect && (
-                      <XCircle className="h-5 w-5 text-red-500" />
+                      <XCircle className="h-6 w-6 text-red-500" />
                     )}
                   </div>
                 </button>
