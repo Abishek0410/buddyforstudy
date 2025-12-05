@@ -153,12 +153,43 @@ serve(async (req) => {
       const MAX_TEXT = 20000;
       
       if (fileType === 'application/pdf' || material.file_name.endsWith('.pdf')) {
-        return new Response(JSON.stringify({ 
-          error: 'PDF files cannot be processed directly. Please convert to DOCX or TXT format first.' 
-        }), {
-          status: 400,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-        });
+        // Extract text from PDF by decoding and filtering readable content
+        const arrayBuffer = await fileData.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuffer);
+        const decoder = new TextDecoder('utf-8', { fatal: false });
+        const rawText = decoder.decode(bytes);
+        
+        const textParts: string[] = [];
+        
+        // Extract text from parentheses
+        const parenMatches = rawText.match(/\(([^()]{3,})\)/g) || [];
+        for (const match of parenMatches) {
+          const content = match.slice(1, -1);
+          if (/^[a-zA-Z0-9\s.,;:!?'"()-]+$/.test(content) && content.length > 3) {
+            textParts.push(content);
+          }
+        }
+        
+        // Extract readable sentence patterns
+        const sentenceMatches = rawText.match(/[A-Z][a-z]+(?:\s+[a-zA-Z]+){2,}[.!?]?/g) || [];
+        textParts.push(...sentenceMatches);
+        
+        const combined = textParts.join(' ')
+          .replace(/[^\x20-\x7E\s]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        
+        extractedText = combined.slice(0, MAX_TEXT);
+        
+        if (extractedText.length < 100) {
+          const simpleText = rawText
+            .replace(/[^\x20-\x7E\s]/g, '')
+            .replace(/\s+/g, ' ')
+            .replace(/(%PDF|obj|endobj|stream|endstream|xref|startxref|trailer)/gi, ' ')
+            .trim();
+          const words = simpleText.match(/[a-zA-Z]{2,}(?:\s+[a-zA-Z]{2,}){1,}/g) || [];
+          extractedText = words.join(' ').slice(0, MAX_TEXT);
+        }
       } else if (fileType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || material.file_name.endsWith('.docx')) {
         const arrayBuffer = await fileData.arrayBuffer();
         const result = await mammoth.extractRawText({ arrayBuffer });
